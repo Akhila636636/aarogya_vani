@@ -1,12 +1,26 @@
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 
 const file = process.env.DB_PATH || "./data/aarogya.db";
 if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
-export const db = new Database(file);
-db.pragma("journal_mode = WAL");
-db.pragma("foreign_keys = ON");
+
+export const db = new DatabaseSync(file);
+db.exec("PRAGMA journal_mode = WAL;");
+db.exec("PRAGMA foreign_keys = ON;");
+
+// Wrapper for db.transaction (compatible with better-sqlite3 API)
+db.transaction = (fn) => (...args) => {
+  db.exec("BEGIN");
+  try {
+    const res = fn(...args);
+    db.exec("COMMIT");
+    return res;
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+};
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(
