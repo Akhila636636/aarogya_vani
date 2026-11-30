@@ -52,8 +52,9 @@ test("full consultation flow: consent, structure, safety gate, approval, patient
   assert.deepEqual([cet.name, cet.dose, cet.frequency_per_day, cet.timing], ["cetirizine", "10 mg", 1, "night"]);
   assert.equal(sheet.follow_up_days, 5);
   assert.equal((await call("GET", "/patient/instructions", p)).body.consultation, null, "nothing visible before approval");
-  assert.equal((await call("POST", `/consultations/${id}/approve`, d, { sheet, confirmed: [true, false] })).status, 400, "unconfirmed dose blocks approval");
-  assert.equal((await call("POST", `/consultations/${id}/approve`, d, { sheet, confirmed: [true, true] })).status, 200);
+  const noDays = { ...sheet, medications: [sheet.medications[0], { ...sheet.medications[1], duration_days: null }] };
+  assert.equal((await call("POST", `/consultations/${id}/approve`, d, { sheet: noDays })).status, 400, "incomplete medicine blocks approval");
+  assert.equal((await call("POST", `/consultations/${id}/approve`, d, { sheet })).status, 200, "clean sheet approves in one step, no per-medicine confirm");
   const ins = (await call("GET", "/patient/instructions", p)).body;
   assert.match(ins.consultation.lines.te[1], /paracetamol 500 mg రోజుకు రెండుసార్లు భోజనం తర్వాత 5 రోజులు/);
   assert.match(ins.consultation.lines.hi[1], /paracetamol 500 mg दिन में दो बार खाने के बाद 5 दिन लें/);

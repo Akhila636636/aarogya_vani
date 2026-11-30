@@ -42,3 +42,6 @@ td,th{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}
 @media(max-width:480px){
   .tr-row{grid-template-columns:1fr !important}
 }
+.summary{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:8px 0}
+.summary dt{font-weight:600}
+.summary dd{margin:0}

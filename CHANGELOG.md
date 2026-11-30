@@ -177,3 +177,26 @@
 - Admin charts: switched from SVG text (shrank to ~10px on phones) to HTML bars that respect the 18px minimum.
 - Patient view: all screen text (headings, buttons, statuses, schedule words, messages, voice prompts) now follows the selected language (`en`, `te`, `hi`, `ur`) via `client/src/patientText.js`; whole view switches to RTL for Urdu. Translations are DEMO, needs native-speaker review. Voice yes/change words also match native script.
 - Added `server/test/demo.test.js` and `server/test/patient-text.test.js`. `npm test` 111/111 passing; client build passes. Docker itself not run locally (not installed); the same install/build/start steps were verified from a clean copy.
+
+## Exception-only doctor review
+- Review step is now a summary ("Check and approve"): medicines as one line each, diagnosis/advice/tests/follow-up as a short list. Only incomplete medicines and warn/high safety flags need the doctor; a banner says how many. Edit opens the existing fields for that item; Done saves and re-runs the safety checks.
+- Removed per-medicine spoken readback, Yes/Fix buttons, readback language picker and Re-check flags. Source sentences show only while editing; transcript is collapsed.
+- Server `/approve`: no longer requires per-medicine confirmation; still rejects incomplete medicines and unacknowledged warn/high flags. Approval stamps unconfirmed medicines `confirm_method: "approve"`.
+- Voice correction targets the medicine named in the command (or the only medicine).
+- Updated approval tests in `api.test.js` and `commands.test.js`. `npm test` 111/111; client build passes; doctor flow (clean approve, 5000 mg exception → acknowledge → approve) checked in browser at desktop and 375px.
+
+## Patient screen: reminders only, alarm bug fixed
+- Bug: an unanswered alarm re-rang on every 15s tick (the client ignored the server's `next_alarm_at` unless the dose was snoozed), every overdue dose since morning rang on page open, alarms could overlap at demo speed, and the carry list auto-spoke near a visit. Fixed in `client/src/alarms.js` (`dueAlarm`: honour `next_alarm_at`, only ring doses due within the last hour) plus a no-overlap guard; covered by `server/test/alarms.test.js`.
+- Patient view cut to: today's doses (time, medicine, dose, food, Hear, Done), the alarm sheet (Done / Later, "listening" hint), one "Hear doctor's instructions" button with the text collapsed, and the next visit date. Removed language switcher, medicine cards, follow-up booking, carry checklist and check-in from the screen. `patientText.js` trimmed to the strings still used.
+- Checked in browser at 375px with `?demoClock=60`: each dose rang twice (due, +15 min), was marked missed, then silence; the 08:00 dose did not ring in the evening. `npm test` 113/113.
+
+## Demo polish: copy, admin, speech fallback, real-time reminders
+- Removed explanatory captions (login sub-lines, "No audio was stored…", consent explanation, "never free AI text", chart captions, audit-log description).
+- Admin: removed Sampled audit card and both audit charts; access log is now "Recent activity" (When / Who / What in plain words, latest 30, page views hidden).
+- Speech: `speak()` picks a voice for the language explicitly; if the device has none, it reads an English fallback (reminder, instructions, consent and silence prompts) instead of reading only the Latin words. Patient banner says it reads in English. Edge on Windows / Chrome on Android have te, hi, ur voices.
+- Patient: demo clock removed; reminders run on real time only (every 15s check, ring at due time and once 15 min later).
+- `npm test` 113/113; checked login, admin and Urdu patient (English fallback) in browser.
+
+## Alarm waits for speech; single demo patient
+- Patient alarm check skips while anything is being spoken or queued (`speechSynthesis.speaking/pending`), so a reminder no longer cuts off the instructions; it rings on the next 15s check after the voice ends. Verified in browser: instructions 0-24s uninterrupted, alarm at 28s.
+- Seed creates one demo patient (Lakshmi Devi, Telugu); Hindi and Urdu demo patients removed from seed and therefore from the one-click demo list and the doctor's patient picker. Hindi/Urdu language support itself is unchanged.

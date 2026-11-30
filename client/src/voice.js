@@ -15,13 +15,26 @@ export const subscribeSpeaking = (fn) => {
 };
 const notifySpeaking = (on) => speakingStateListeners.forEach((fn) => fn(on));
 
-export function speak(text, lang, rate = 0.9) {
+const voiceFor = (lang) => {
+  const vs = speechSynthesis.getVoices();
+  const want = LC[lang] || "en-IN";
+  return vs.find((v) => v.lang.replace("_", "-").toLowerCase() === want.toLowerCase())
+    || vs.find((v) => v.lang.toLowerCase().startsWith(lang));
+};
+
+// Speaks `text` in `lang`. If the device has no voice for that language, the default voice would read
+// only the Latin words in it (e.g. "paracetamol 500 mg"), so we read `fallbackEn` in English instead.
+export function speak(text, lang, rate = 0.9, fallbackEn) {
   if (text) speakListeners.forEach((fn) => fn({ text, lang: lang || "en" }));
   return new Promise((resolve) => {
     if (!("speechSynthesis" in window)) return resolve(false);
     speechSynthesis.cancel();
+    const loaded = speechSynthesis.getVoices().length > 0;
+    let voice = voiceFor(lang || "en");
+    if (!voice && loaded && lang !== "en" && fallbackEn) { text = fallbackEn; lang = "en"; voice = voiceFor("en"); }
     const u = new SpeechSynthesisUtterance(text);
     u.lang = LC[lang] || "en-IN"; u.rate = rate;
+    if (voice) u.voice = voice;
     u.onstart = () => notifySpeaking(true);
     u.onend = () => { notifySpeaking(false); resolve(true); };
     u.onerror = () => { notifySpeaking(false); resolve(false); };

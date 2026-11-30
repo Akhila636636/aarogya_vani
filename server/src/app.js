@@ -309,12 +309,16 @@ export function createApp() {
         else if (confirmed[i] === true && !m.confirmed) { m.confirmed = true; m.confirm_method = "touch"; m.confirmed_at = now; }
       });
     }
-    const incomplete = sheet.medications.filter((m) => !medComplete(m) || !m.confirmed);
+    // Exception-only review: the doctor must fix incomplete medicines and acknowledge warn/high flags;
+    // everything else is confirmed by this single approval.
+    const incomplete = sheet.medications.filter((m) => !medComplete(m));
     if (!sheet.medications.length) return bad(res, "Add at least one medicine, or approve after dictating the plan.");
-    if (incomplete.length) return bad(res, `Confirm every dose, frequency and number first: ${incomplete.map((m) => m.name || "unnamed").join(", ")}.`);
+    if (incomplete.length) return bad(res, `Fill in dose, how often and days first: ${incomplete.map((m) => m.name || "unnamed").join(", ")}.`);
     const acked = parseAcked(req.body?.acked_flags);
     const unacked = sheet.medications.flatMap((m) => (m.flags || []).filter((f) => requiresAck(f) && !acked.has(flagKey(f.med_index, f.rule))));
     if (unacked.length) return bad(res, `Acknowledge every safety flag before approving: ${unacked.map((f) => `${f.rule} (#${f.med_index + 1})`).join(", ")}.`);
+    const confirmedAt = new Date().toISOString();
+    for (const m of sheet.medications) if (!m.confirmed) Object.assign(m, { confirmed: true, confirm_method: "approve", confirmed_at: confirmedAt });
     const localized = {};
     for (const lang of ["en", "te", "hi", "ur"]) localized[lang] = buildLines(sheet, p.name, lang, await translateAdvice(sheet.suggestions, lang));
     const approvedAt = new Date().toISOString();

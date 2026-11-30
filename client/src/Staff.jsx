@@ -210,65 +210,21 @@ function StatCard({ label, value, suffix = "%" }) {
   );
 }
 
-function PairedAuditChart({ unchangedPct, sampled }) {
-  const reviewed = (sampled || []).filter((s) => s.verdict === "correct" || s.verdict === "incorrect");
-  const auditCorrectPct = reviewed.length
-    ? Math.round((reviewed.filter((s) => s.verdict === "correct").length / reviewed.length) * 100)
-    : 0;
-  return (
-    <div style={{ marginTop: 16 }}>
-      <h3>Approved-unchanged vs. Sampled-audit</h3>
-      {/* HTML bars, not SVG text: SVG labels shrink below the 18px minimum on phones. */}
-      {[["Approved unchanged", unchangedPct, "#0b5563"], ["Sampled audit correct", auditCorrectPct, "#1f7a4d"]].map(([label, pct, color]) => (
-        <div key={label} style={{ maxWidth: 460, marginTop: 8 }}>
-          <div>{label} ({pct}%)</div>
-          <div style={{ background: "#eaf0f1", borderRadius: 7, height: 14 }}>
-            <div style={{ background: color, borderRadius: 7, height: 14, width: `${Math.max(1, pct)}%` }} />
-          </div>
-        </div>
-      ))}
-      <p className="m">High unchanged approval alongside lower audit accuracy indicates rubber-stamping risk.</p>
-    </div>
-  );
-}
-
-function TimeDistributionChart({ sampled }) {
-  const buckets = [
-    { label: "<30s", count: 0 },
-    { label: "30-60s", count: 0 },
-    { label: "60-120s", count: 0 },
-    { label: ">120s", count: 0 },
-  ];
-  for (const s of sampled || []) {
-    const t = s.time_to_approve_s;
-    if (typeof t !== "number") continue;
-    if (t < 30) buckets[0].count++;
-    else if (t <= 60) buckets[1].count++;
-    else if (t <= 120) buckets[2].count++;
-    else buckets[3].count++;
-  }
-  const maxC = Math.max(1, ...buckets.map((b) => b.count));
-  return (
-    <div style={{ marginTop: 16 }}>
-      <h3>Time-to-approve distribution</h3>
-      <div role="img" aria-label="Time to approve distribution chart" style={{ display: "flex", gap: 8, alignItems: "flex-end", maxWidth: 420, height: 140 }}>
-        {buckets.map((b) => (
-          <div key={b.label} style={{ flex: 1, textAlign: "center" }}>
-            <div>{b.count}</div>
-            <div style={{ background: "#e59400", borderRadius: 6, height: Math.max(4, Math.round((b.count / maxC) * 70)) }} />
-            <div>{b.label}</div>
-          </div>
-        ))}
-      </div>
-      <p className="m">Shows how long doctors spend reviewing sheets from end-of-consultation to approval.</p>
-    </div>
-  );
-}
+const ACTION_WORDS = {
+  login: "Signed in", demo_login: "Signed in", login_failed: "Failed sign-in",
+  approve: "Approved a discharge plan", edit_sheet: "Edited a plan", structure: "Drafted a plan",
+  dose_taken: "Took a dose", dose_later: "Snoozed a dose", dose_missed_auto: "Missed a dose",
+  checkin: "Sent a check-in", checkin_red_flag: "Reported a warning sign",
+  dose_alarm_unanswered: "Didn't answer a reminder", dose_later_alarm: "Snoozed a reminder",
+  call_alert: "Called a patient", create_invite: "Created an invite", invite_accepted: "Activated an account",
+  consent_manual: "Recorded consent", consent_voice: "Recorded consent", consent_declined: "Recorded no consent",
+  confirm_med_touch: "Confirmed a medicine", confirm_med_voice: "Confirmed a medicine",
+  create_staff_user: "Added a staff member", record_teachback: "Recorded teach-back", appointment_confirmed: "Confirmed a visit",
+};
 
 export function Admin() {
-  const [rows, setRows] = useState([]), [metrics, setMetrics] = useState(null), [notes, setNotes] = useState({}), [err, setErr] = useState("");
+  const [rows, setRows] = useState([]), [metrics, setMetrics] = useState(null), [err, setErr] = useState("");
   const [staffName, setStaffName] = useState(""), [staffEmail, setStaffEmail] = useState(""), [staffRole, setStaffRole] = useState("doctor"), [createdStaff, setCreatedStaff] = useState(null);
-  const [actionFilter, setActionFilter] = useState("all");
   const [loading, setLoading] = useState(true);
 
   const load = () => {
@@ -288,15 +244,8 @@ export function Admin() {
     } catch (x) { setErr(x.message); }
   };
 
-  const submitSample = async (consultationId, verdict) => {
-    try {
-      await api("/admin/audit-samples", { method: "POST", body: { consultation_id: consultationId, verdict, note: notes[consultationId] || "" } });
-      load();
-    } catch (e) { setErr(e.message); }
-  };
-
-  const actions = ["all", ...Array.from(new Set(rows.map((r) => r.action)))];
-  const filteredRows = actionFilter === "all" ? rows : rows.filter((r) => r.action === actionFilter);
+  // Routine page views are logged for compliance but are noise on screen.
+  const logRows = rows.filter((r) => !r.action.startsWith("view_")).slice(0, 30);
 
   return (
     <>
@@ -336,66 +285,22 @@ export function Admin() {
               <StatCard label="Follow-up confirmed" value={metrics.followup_confirm_rate} />
               <StatCard label="Teach-back pass rate" value={metrics.teachback_pass_rate} />
             </div>
-            <PairedAuditChart unchangedPct={metrics.approved_unchanged_pct} sampled={metrics.sampled_audit} />
-            <TimeDistributionChart sampled={metrics.sampled_audit} />
           </Card>
 
-          <Card style={{ marginBottom: 16 }}>
-            <h2>Sampled audit</h2>
-            <p className="m">Random sample of approved consultations, shown next to approved-unchanged.</p>
-            {metrics.sampled_audit.length === 0 && <p className="m">No approved consultations to sample yet.</p>}
-            {metrics.sampled_audit.length > 0 && (
-              <div style={{ overflowX: "auto" }}>
-                <table>
-                  <thead>
-                    <tr><th>ID</th><th>Patient</th><th>Doctor</th><th>Approved unchanged</th><th>Time (s)</th><th>Verdict</th><th>Review</th></tr>
-                  </thead>
-                  <tbody>
-                    {metrics.sampled_audit.map((s) => (
-                      <tr key={s.id}>
-                        <td>#{s.id}</td>
-                        <td>{s.patient_name} ({s.mrn})</td>
-                        <td>{s.doctor_name}</td>
-                        <td>{s.approved_unchanged ? "Yes (unchanged)" : "No (edited)"}</td>
-                        <td>{s.time_to_approve_s ?? "—"}</td>
-                        <td>{s.verdict || "Unreviewed"}</td>
-                        <td>
-                          <div className="row">
-                            <input aria-label={`Audit note for #${s.id}`} placeholder="Note (optional)" value={notes[s.id] ?? s.note ?? ""} onChange={(e) => setNotes((n) => ({ ...n, [s.id]: e.target.value }))} />
-                            <Button onClick={() => submitSample(s.id, "correct")}>Correct</Button>
-                            <Button variant="danger" onClick={() => submitSample(s.id, "incorrect")}>Incorrect</Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
         </>
       )}
 
       <Card>
-        <h2>Access log</h2>
-        <p className="m">Every sign-in, view, edit and approval, newest first.</p>
-        <div className="row" style={{ marginBottom: 12 }}>
-          {actions.slice(0, 10).map((act) => (
-            <button key={act} className={actionFilter === act ? "sel" : ""} style={{ borderRadius: 999 }} onClick={() => setActionFilter(act)}>
-              {act}
-            </button>
-          ))}
-        </div>
+        <h2>Recent activity</h2>
         <div className="audit-wrap">
           <table>
-            <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Record</th></tr></thead>
+            <thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead>
             <tbody>
-              {filteredRows.map((r, i) => (
+              {logRows.map((r, i) => (
                 <tr key={i}>
                   <td title={`${r.created_at} UTC`}>{relTime(r.created_at)}</td>
-                  <td>{r.actor || "—"} ({r.role || "none"})</td>
-                  <td>{r.action}</td>
-                  <td>{r.entity ? `${r.entity} #${r.entity_id}` : ""}</td>
+                  <td>{r.actor || "—"}</td>
+                  <td>{ACTION_WORDS[r.action] || r.action.replace(/_/g, " ")}</td>
                 </tr>
               ))}
             </tbody>
