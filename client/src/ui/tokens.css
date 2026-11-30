@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light;
+
+  /* Surfaces & ink */
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-soft: #f6f9fa;
+  --ink: #0f2b33;
+  --muted: #4a5d63;
+  --line: #d5dfe2;
+
+  /* Brand & semantic */
+  --pri: #0b5563;
+  --pri-hover: #08414c;
+  --pri-ink: #ffffff;
+  --pri-tint: #eaf4f6;
+
+  --voice: #e59400;
+  --voice-ink: #1f1400;
+  --voice-tint: #fff6e0;
+
+  --ok: #1f7a4d;
+  --ok-tint: #eaf7f0;
+
+  --warn: #7a4a00;
+  --warn-tint: #fff4d6;
+
+  --bad: #b3261e;
+  --bad-tint: #fdecea;
+
+  /* Typography */
+  --font-display: "Fraunces", Georgia, serif;
+  --font-body: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", "Noto Sans Telugu", "Nirmala UI", sans-serif;
+
+  --fs-base: 1rem;      /* 18px */
+  --fs-md: 1.15rem;
+  --fs-lg: 1.35rem;
+  --fs-xl: 1.75rem;
+  --fs-2xl: 2.15rem;
+
+  /* Spacing scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 36px;
+
+  /* Radii */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-pill: 999px;
+
+  /* Shadows */
+  --sh-sm: 0 1px 3px rgba(15, 43, 51, 0.06);
+  --sh-md: 0 8px 24px rgba(15, 43, 51, 0.08);
+
+  /* Motion */
+  --dur-fast: 150ms;
+  --dur-med: 250ms;
+  --dur-slow: 400ms;
+  --ease-std: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+}

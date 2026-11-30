@@ -2,6 +2,7 @@ import "dotenv/config";
 import crypto from "node:crypto";
 
 export const PROD = process.env.NODE_ENV === "production";
+export const DEMO_MODE = !PROD && process.env.DEMO_MODE === "true";
 export const PORT = Number(process.env.PORT || 8080);
 export const TZ = process.env.TZ || "Asia/Kolkata";
 export const GROQ_KEY = process.env.GROQ_API_KEY || "";
