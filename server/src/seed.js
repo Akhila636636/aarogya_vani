@@ -13,8 +13,8 @@ const mk = (email, role, name) => {
 };
 const out = [mk("doctor@demo.local", "doctor", "Dr. Meera Rao"), mk("reception@demo.local", "reception", "Reception Desk"), mk("admin@demo.local", "admin", "Hospital Admin")];
 const doctor = out[0];
-// DEMO DATA, needs clinician review: patient allergies for demo accounts (Telugu, Hindi, Urdu).
-[["Lakshmi Devi", "te", "MRN-1001", ["penicillin"]], ["Ramesh Kumar", "hi", "MRN-1002", ["nsaid"]], ["Ayesha Khan", "ur", "MRN-1003", []]].forEach(([name, language, mrn, allergies], i) => {
+// DEMO DATA, needs clinician review: allergy for the demo patient (Telugu).
+[["Lakshmi Devi", "te", "MRN-1001", ["penicillin"]]].forEach(([name, language, mrn, allergies], i) => {
   const u = mk(`patient${i + 1}@demo.local`, "patient", name); out.push(u);
   db.prepare("INSERT INTO patients(user_id,doctor_id,mrn,name,language,allergies) VALUES (?,?,?,?,?,?) ON CONFLICT(mrn) DO UPDATE SET user_id = excluded.user_id, doctor_id = excluded.doctor_id, language = excluded.language, allergies = excluded.allergies").run(u.id, doctor.id, mrn, name, language, JSON.stringify(allergies));
 });

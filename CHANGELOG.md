@@ -196,3 +196,7 @@
 - Speech: `speak()` picks a voice for the language explicitly; if the device has none, it reads an English fallback (reminder, instructions, consent and silence prompts) instead of reading only the Latin words. Patient banner says it reads in English. Edge on Windows / Chrome on Android have te, hi, ur voices.
 - Patient: demo clock removed; reminders run on real time only (every 15s check, ring at due time and once 15 min later).
 - `npm test` 113/113; checked login, admin and Urdu patient (English fallback) in browser.
+
+## Alarm waits for speech; single demo patient
+- Patient alarm check skips while anything is being spoken or queued (`speechSynthesis.speaking/pending`), so a reminder no longer cuts off the instructions; it rings on the next 15s check after the voice ends. Verified in browser: instructions 0-24s uninterrupted, alarm at 28s.
+- Seed creates one demo patient (Lakshmi Devi, Telugu); Hindi and Urdu demo patients removed from seed and therefore from the one-click demo list and the doctor's patient picker. Hindi/Urdu language support itself is unchanged.

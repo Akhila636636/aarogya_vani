@@ -13,7 +13,7 @@ A voice-first hospital discharge companion built with **Node.js (`node:sqlite`)*
   - **With `GROQ_API_KEY`**: Uses Groq Llama (`llama-3.3-70b-versatile`) with a 15-second timeout and falls back to `ruleExtract` on timeout without losing the transcript.
 - **Text-to-Speech (TTS)**: Uses **browser `speechSynthesis`** — available voices vary by device and OS (Microsoft Edge on Windows and Chrome on Android include Telugu, Hindi and Urdu voices). If a device lacks a voice for the patient's language, the reminder or instructions are read in English instead and a banner says so; the text stays on screen in the patient's language (with `dir="rtl"` for Urdu).
 - **Reception Alerts**: Uses **15-second HTTP polling** (`GET /api/reception/alerts`), not realtime WebSockets or push notifications.
-- **Clinical Reference Data**: All 30 seeded formulary drugs, dose ranges, 10 interaction pairs, and 3 demo patient allergies are **DEMO DATA, needs clinician review** before any real clinical use.
+- **Clinical Reference Data**: All 30 seeded formulary drugs, dose ranges, 10 interaction pairs, and the demo patient's allergy are **DEMO DATA, needs clinician review** before any real clinical use.
 
 ## Features Built & Tested
 
@@ -41,7 +41,7 @@ A voice-first hospital discharge companion built with **Node.js (`node:sqlite`)*
 docker compose up --build   # http://localhost:8080
 ```
 
-The login page shows one-click **Try the demo** buttons (Doctor, Reception, Admin, three patients). Demo accounts are seeded automatically on first start. To use Groq, put `GROQ_API_KEY=...` in a `.env` next to `docker-compose.yml`.
+The login page shows one-click **Try the demo** buttons (Doctor, Reception, Admin, and a Telugu-speaking patient). Demo accounts are seeded automatically on first start. To use Groq, put `GROQ_API_KEY=...` in a `.env` next to `docker-compose.yml`.
 
 **Without Docker** (Node >= 22):
 

@@ -104,7 +104,9 @@ export default function Patient({ user }) {
   useEffect(() => {
     if (!c || !schedule.length || readOnly) return;
     const tick = setInterval(() => {
-      if (ringing.current) return; // never start a second alarm while one is speaking/listening
+      // Hold the alarm while an alarm is running or anything is being read aloud (speak() would cut it off);
+      // the next 15s tick rings once the voice has finished.
+      if (ringing.current || ("speechSynthesis" in window && (speechSynthesis.speaking || speechSynthesis.pending))) return;
       const row = dueAlarm(schedule, Date.now(), fired.current);
       if (row) { fired.current.add(alarmKey(row)); triggerAlarm(row); }
     }, 15000);
