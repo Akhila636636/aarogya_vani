@@ -1,6 +1,6 @@
 # DischargeVoice
 
-A voice-first hospital discharge companion built with **Node.js (`node:sqlite`)**, **Express**, and **React + Vite**. Doctors and patients speak into dedicated hold-to-talk bars, the server structures and safety-checks the plan with source-sentence provenance, and—after spoken readback and doctor approval—patients receive localized instructions in **Telugu, Hindi, Urdu, or English**, with medicine reminders, follow-up booking, a "what to carry" list, and daily check-ins.
+A voice-first hospital discharge companion built with **Node.js (`node:sqlite`)**, **Express**, and **React + Vite**. Doctors and patients speak into dedicated hold-to-talk bars, the server structures and safety-checks the plan with source-sentence provenance, and—after a single doctor approval—patients receive localized instructions in **Telugu, Hindi, Urdu, or English**, with spoken medicine reminders they can answer by voice.
 
 ## Architecture & Honest Limits
 
@@ -11,7 +11,7 @@ A voice-first hospital discharge companion built with **Node.js (`node:sqlite`)*
 - **Clinical Structuring & Translation**:
   - **Without `GROQ_API_KEY`**: Uses deterministic rule-based extraction (`ruleExtract` in `server/src/clinical.js`) and skips LLM advice/segment translation.
   - **With `GROQ_API_KEY`**: Uses Groq Llama (`llama-3.3-70b-versatile`) with a 15-second timeout and falls back to `ruleExtract` on timeout without losing the transcript.
-- **Text-to-Speech (TTS)**: Uses **browser `speechSynthesis`** — available voices vary by device and OS. If a device lacks a voice for Telugu, Hindi, or Urdu, a banner is shown and the full text remains visible on screen (with `dir="rtl"` for Urdu).
+- **Text-to-Speech (TTS)**: Uses **browser `speechSynthesis`** — available voices vary by device and OS (Microsoft Edge on Windows and Chrome on Android include Telugu, Hindi and Urdu voices). If a device lacks a voice for the patient's language, the reminder or instructions are read in English instead and a banner says so; the text stays on screen in the patient's language (with `dir="rtl"` for Urdu).
 - **Reception Alerts**: Uses **15-second HTTP polling** (`GET /api/reception/alerts`), not realtime WebSockets or push notifications.
 - **Clinical Reference Data**: All 30 seeded formulary drugs, dose ranges, 10 interaction pairs, and 3 demo patient allergies are **DEMO DATA, needs clinician review** before any real clinical use.
 
@@ -21,16 +21,16 @@ A voice-first hospital discharge companion built with **Node.js (`node:sqlite`)*
 - **Hold-to-talk speaker bars**: Explicit **Doctor** and **Patient** hold-to-talk bars (no keyword guessing), per-row **Swap** button (audited), and side-by-side original + English transcript.
 - **Traceable extraction**: Every filled field (`symptoms`, `suggestions`, `preliminary_diagnosis`, `medications`, `follow_up_days`, `tests`) is verified against the normalized transcript; ungrounded fields are set to `null` and flagged `"not found in transcript"`. Misspelled drugs below `0.85` normalized Levenshtein similarity highlight amber with a closest-match picker.
 - **Plain-code medication safety engine (`server/src/safety.js`)**: Checks `unknown_drug`, `dose_out_of_range`, `daily_dose_exceeded` (`mg`/`g`/`mcg` conversion), `duration_unusual`, `allergy_conflict` (drug and class level), pairwise `interaction`, `missing_field`, and whole-token transcript matching.
-- **Spoken readback & voice commands (`server/src/commands.js`)**: Spoken per-medicine readback (`"Did you say 500 milligrams, twice a day, for 5 days?"`), deterministic voice command grammar (`change dosage`, `change duration`, `remove`, `add follow-up`, `approve`), server-side per-medicine confirmation (`voice` or `touch`), edit-resets-confirmation, and mandatory flag acknowledgement.
-- **Patient companion**: Localized templates (`en`, `te`, `hi`, `ur`), `dose_schedule` created at approval, `?demoClock=60` 60x demo speed, 2-unanswered-alarm server-side `missed` + alert creation, voice follow-up booking, localized "Bring with you" checklist (with `"Trigger now"`), and negation-aware red-flag check-ins with 30-minute deduplication.
+- **Exception-only review & voice corrections (`server/src/commands.js`)**: After recording, the doctor sees a one-screen summary. Only incomplete medicines and warn/high safety flags need action (fix or acknowledge); everything else is approved with one tap, which the server records per medicine as `confirm_method: "approve"`. Edits re-run the safety checks automatically. Deterministic voice correction grammar (`change dosage`, `change duration`, `remove`, `add follow-up`, `approve`), targeted by the medicine name spoken.
+- **Patient companion (reminders only)**: One screen in the patient's language (`en`, `te`, `hi`, `ur`): today's doses with Done and Hear, a spoken alarm when a dose comes due (answer "done" or "later" by voice), one button to hear the doctor's instructions, and the next visit date. Alarms ring at the due time and once more 15 minutes later if unanswered, then the server marks the dose `missed` and alerts reception; doses older than an hour are listed, not rung (`client/src/alarms.js`, tested). The server still has follow-up booking, carry list and red-flag check-in endpoints, but the patient screen no longer shows them.
 - **Reception & Admin**: Unified `alerts` table (`red_flag`, `missed_dose`) sorted by severity then time, `"Called"` + note resolution, Teach-back form on approved patients, Admin metrics (`approved_unchanged`, `median_time_to_approve_s`, reminder ack, follow-up confirm, teach-back pass rate, sampled audit), and full audit log.
 - **Failure states & accessibility**: Unknown language / 3x low-confidence switch to manual entry (when `!understands_english`), IndexedDB offline queue (`client/src/offlineQueue.js`) with `"Saved offline"` banner, 10s silence prompt, 15s provider timeouts, forced `color-scheme: light`, `18px` minimum font, `48px` minimum tap targets, `aria-live` spoken banner, and a dev-only Debug Panel.
 
 ## Role Views & Inline SVG Visuals
 
 - **Login & `/ui` showcase**: Split layout (stacked at `375px`) with inline SVG `Logo` (speech bubble + sound wave) and `LoginIllustration` (doctor + patient + animated sound wave).
-- **Doctor (4-step guided flow)**: `Consent` -> `Record` (live `<canvas>` `Waveform`, Doctor/Patient chat bubbles) -> `Review` (source-sentence chips, expandable safety flag cards) -> `Approve` (inline SVG self-drawing checkmark).
-- **Patient / Caregiver**: `104px` Play button with speech-driven pulse, inline SVG `PillIcon`, `TimeIcon`, and `FoodIcon` medicine cards, vertical dose timeline, interactive `"Bring with you"` checklist, and read-only Caregiver view.
+- **Doctor (4-step guided flow)**: `Consent` -> `Record` (live `<canvas>` `Waveform`, Doctor/Patient chat bubbles) -> `Review` (summary card, only exceptions to act on; source sentence shown when an item is edited) -> `Approve` (inline SVG self-drawing checkmark).
+- **Patient / Caregiver**: vertical dose timeline with large Done buttons, collapsed instruction text, and a read-only Caregiver view.
 - **Reception & Admin**: Severity-edged alert cards with calm inline SVG empty state (`CalmEmptySvg`), sticky-header zebra audit log with action filter chips, and HTML bar charts (`PairedAuditChart`, `TimeDistributionChart`) so labels stay at 18px on phones. No external image or chart libraries.
 
 ## Quick Start
@@ -76,7 +76,8 @@ For Groq STT/LLM features, copy `.env.example` to `.env`, set `GROQ_API_KEY` (an
 
 ## Tests
 
-`npm test` runs **111 tests** across 12 files against an in-memory SQLite database (no API keys required):
+`npm test` runs **113 tests** across 13 files against an in-memory SQLite database (no API keys required):
+- `server/test/alarms.test.js` (2 tests)
 - `server/test/api.test.js` (7 tests)
 - `server/test/commands.test.js` (27 tests)
 - `server/test/consent.test.js` (3 tests)

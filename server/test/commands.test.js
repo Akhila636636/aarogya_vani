@@ -95,14 +95,11 @@ test("server-side confirmation: edit resets confirmation and unconfirmed med blo
   assert.equal(putRes.body.sheet.medications[0].confirm_method, null);
   assert.equal(putRes.body.sheet.medications[1].confirmed, true);
 
-  // Approval rejected because med 0 is unconfirmed
-  const rej = await call("POST", `/consultations/${cid}/approve`, token, {});
-  assert.equal(rej.status, 400);
-  assert.match(rej.body.error, /paracetamol/);
-
-  // Re-confirm med 0 via voice -> approval succeeds
-  await call("POST", `/consultations/${cid}/medications/0/confirm`, token, { method: "voice" });
+  // Exception-only review: the single approval confirms med 0, keeps med 1's earlier touch confirmation
   const ok = await call("POST", `/consultations/${cid}/approve`, token, {});
   assert.equal(ok.status, 200);
   assert.equal(ok.body.ok, true);
+  const approved = JSON.parse(db.prepare("SELECT sheet FROM consultations WHERE id = ?").get(cid).sheet);
+  assert.equal(approved.medications[0].confirm_method, "approve");
+  assert.equal(approved.medications[1].confirm_method, "touch");
 });

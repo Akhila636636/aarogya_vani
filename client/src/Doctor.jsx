@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api, audioForm } from "./api.js";
-import { recordOnce, speak, micError, hasBrowserSpeech, browserSpeechRecognize, startClipRecorder, startBrowserSpeechHold, LANGS } from "./voice.js";
-import { parseCommand, buildReadbackPrompt } from "../../server/src/commands.js";
+import { recordOnce, speak, micError, hasBrowserSpeech, browserSpeechRecognize, startClipRecorder, startBrowserSpeechHold } from "./voice.js";
+import { parseCommand } from "../../server/src/commands.js";
 import { offlineQueue } from "./offlineQueue.js";
-import { Badge, Button, Card, Chip, Skeleton, StepProgress, Waveform } from "./ui/index.jsx";
+import { Badge, Banner, Button, Card, Chip, Skeleton, StepProgress, Waveform } from "./ui/index.jsx";
 import { useMinLoading, withViewTransition } from "./ui/motion.js";
 
 const SILENCE_PROMPT = {
@@ -30,6 +30,9 @@ const csv = (s) => s.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 const complete = (m) => m.name && m.dose && m.frequency_per_day && m.duration_days;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const BLANK = { name: "", dose: "", frequency_per_day: null, timing: null, food: null, duration_days: null };
+// Flags the doctor must look at (missing fields are handled by the inline editor instead).
+const visibleFlags = (m) => (m.flags || []).filter((f) => ["warn", "high"].includes(f.severity) && f.rule !== "missing_field");
+const medLine = (m) => [m.dose, FREQ[m.frequency_per_day] + (m.timing === "night" ? ", at night" : ""), m.food && `${m.food} food`, `${m.duration_days} days`].filter(Boolean).join(" · ");
 
 export default function Doctor() {
   const [patients, setPatients] = useState([]), [pid, setPid] = useState(""), [cid, setCid] = useState(null), [consent, setConsent] = useState(null);
@@ -40,9 +43,8 @@ export default function Doctor() {
   const [sttMode, setSttMode] = useState("unknown");
   const [showManualConsent, setShowManualConsent] = useState(false);
   const [highlightSrc, setHighlightSrc] = useState("");
-  const [readbackIdx, setReadbackIdx] = useState(null);
+  const [editing, setEditing] = useState(null); // null | "notes" | medicine index
   const [offlineCount, setOfflineCount] = useState(0);
-  const [manualLang, setManualLang] = useState("en");
   const [debugOffline, setDebugOffline] = useState(false);
   const [consentPhase, setConsentPhase] = useState("idle"); // "idle" | "speaking" | "listening"
   const [loadingPatients, setLoadingPatients] = useState(true);
@@ -98,7 +100,7 @@ export default function Doctor() {
         const l = P?.language || "en";
         const prompt = SILENCE_PROMPT[l] || SILENCE_PROMPT.en;
         setMsg(prompt);
-        speak(prompt, l);
+        speak(prompt, l, 0.9, SILENCE_PROMPT.en);
       }
     }, 1000);
     return () => clearInterval(t);
@@ -152,7 +154,7 @@ export default function Doctor() {
     setShowManualConsent(false);
     setConsentPhase("speaking");
     setMsg("Asking the patient…");
-    await speak(CONSENT[P.language] || CONSENT.en, P.language);
+    await speak(CONSENT[P.language] || CONSENT.en, P.language, 0.9, CONSENT.en);
     setConsentPhase("listening");
     setMsg("Listening for the patient's answer…");
     let res = await evaluateSpokenConsent();
@@ -164,7 +166,7 @@ export default function Doctor() {
     if (res.decision === "ambiguous") {
       setConsentPhase("speaking");
       setMsg("Answer unclear. Asking once more…");
-      await speak(CONSENT[P.language] || CONSENT.en, P.language);
+      await speak(CONSENT[P.language] || CONSENT.en, P.language, 0.9, CONSENT.en);
       setConsentPhase("listening");
       setMsg("Listening for the patient's answer…");
       res = await evaluateSpokenConsent();
@@ -316,7 +318,7 @@ export default function Doctor() {
         setEndedAt(j.ended_at ? Date.parse(j.ended_at) : Date.now());
         setSheet(j.sheet); setAcked({});
         setTxt({ symptoms: j.sheet.symptoms.join(", "), suggestions: j.sheet.suggestions.join("\n"), tests: j.sheet.tests.join("\n") });
-        setMsg(j.source === "llm" ? "" : "Drafted with the built-in rules (no AI key configured). Check every field.");
+        setMsg(j.source === "llm" ? "" : "Drafted with the built-in rules (no AI key set).");
       });
     } finally { setBusy(false); }
   });
@@ -325,22 +327,27 @@ export default function Doctor() {
   const setMed = (i, k, v) => { setSheet((s) => ({ ...s, medications: s.medications.map((m, j) => (j === i ? { ...m, [k]: v, confirmed: false, confirm_method: null, confirmed_at: null } : m)) })); setAcked({}); };
   const saveSheet = async (nextSheet) => {
     const j = await api(`/consultations/${cid}/sheet`, { method: "PUT", body: { sheet: payload(nextSheet) } });
-    setSheet(j.sheet); setAcked({});
+    setSheet(j.sheet); // acks survive: setMed/remove already clear them when a medicine changes
     return j.sheet;
   };
-  const recheck = () => run(() => saveSheet(sheet));
-  const confirmMed = (idx, method = "touch") => run(async () => {
-    await saveSheet(sheet);
-    const j = await api(`/consultations/${cid}/medications/${idx}/confirm`, { method: "POST", body: { method } });
-    setSheet(j.sheet);
-  });
+  // Exception-only review: only incomplete medicines and unacknowledged safety flags need the doctor.
+  const issuesOf = (s, ak) => !s ? [] : [
+    ...(s.medications.length ? [] : [{ i: -1, text: "Add at least one medicine." }]),
+    ...s.medications.flatMap((m, i) => [
+      ...(complete(m) ? [] : [{ i, text: `${m.name || "New medicine"}: fill in dose, how often and days.` }]),
+      ...visibleFlags(m).filter((f) => !ak[`${i}:${f.rule}`]).map((f) => ({ i, text: f.reason })),
+    ]),
+  ];
+  const issues = issuesOf(sheet, acked);
+  const doneEditing = () => run(async () => { await saveSheet(sheet); setEditing(null); });
   const approve = () => run(async () => {
-    await api(`/consultations/${cid}/approve`, { method: "POST", body: { sheet: payload(), acked_flags: Object.keys(acked).filter((k) => acked[k]) } });
+    const s = await saveSheet(sheet); // re-runs the safety checks on any edits
+    setEditing(null);
+    if (issuesOf(s, acked).length) return setMsg("Re-checked your edits. Look at the items marked below, then approve.");
+    await api(`/consultations/${cid}/approve`, { method: "POST", body: { sheet: payload(s), acked_flags: Object.keys(acked).filter((k) => acked[k]) } });
     withViewTransition(() => setDone(true));
   });
-  const reset = () => withViewTransition(() => { setCid(null); setConsent(null); setSheet(null); setTr([]); setDone(false); setMsg(""); setAcked({}); setEndedAt(null); setElapsed(0); setSttMode("unknown"); setShowManualConsent(false); setHighlightSrc(""); setReadbackIdx(null); });
-  const allMedsConfirmed = !!sheet && sheet.medications.length > 0 && sheet.medications.every((m) => complete(m) && m.confirmed);
-  const allFlagsAcked = !sheet || sheet.medications.every((m, i) => (m.flags || []).every((f) => !["warn", "high"].includes(f.severity) || acked[`${i}:${f.rule}`]));
+  const reset = () => withViewTransition(() => { setCid(null); setConsent(null); setSheet(null); setTr([]); setDone(false); setMsg(""); setAcked({}); setEndedAt(null); setElapsed(0); setSttMode("unknown"); setShowManualConsent(false); setHighlightSrc(""); setEditing(null); });
   const normCmp = (v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().toLowerCase() : "");
   const SourceBtn = ({ src }) => src ? <button type="button" onClick={() => setHighlightSrc(src)} style={{ marginTop: 4 }}>Source: “{src}”</button> : null;
 
@@ -353,10 +360,6 @@ export default function Doctor() {
   };
 
   const applyVoiceCommand = async (cmd, targetIdx) => {
-    if (cmd.type === "confirm" && targetIdx != null) {
-      await confirmMed(targetIdx, "voice");
-      return "confirmed";
-    }
     if (cmd.type === "change_dosage" && targetIdx != null) {
       const next = { ...sheet, medications: sheet.medications.map((m, i) => i === targetIdx ? { ...m, ...(cmd.dose && { dose: cmd.dose }), ...(cmd.frequency_per_day && { frequency_per_day: cmd.frequency_per_day }), ...(cmd.timing && { timing: cmd.timing }), ...(cmd.food && { food: cmd.food }), confirmed: false } : m) };
       await saveSheet(next);
@@ -378,36 +381,16 @@ export default function Doctor() {
       return "edited";
     }
     if (cmd.type === "approve") {
-      if (allMedsConfirmed && allFlagsAcked) { await approve(); return "approved"; }
-      await speak("Confirm every medicine and acknowledge all flags before approving.", "en");
-      setMsg("Confirm every medicine and acknowledge all flags before approving.");
+      if (!issues.length) { await approve(); return "approved"; }
+      await speak("Some items still need your attention before approving.", "en");
+      setMsg("Some items still need your attention before approving.");
       return "blocked";
     }
     return "unknown";
   };
 
-  const runReadback = (idx) => run(async () => {
-    const m = sheet.medications[idx];
-    if (!m || !complete(m)) return setMsg("Complete dose, frequency, and days before readback.");
-    setReadbackIdx(idx);
-    const prompt = buildReadbackPrompt(m);
-    setMsg(prompt);
-    await speak(prompt, "en");
-    let reply = await listenCommand();
-    let cmd = parseCommand(reply);
-    if (cmd.type === "unknown") {
-      setMsg("Sorry, I didn't catch that. Say yes, or say a correction.");
-      await speak("Sorry, I didn't catch that. Say yes, or say a correction.", "en");
-      reply = await listenCommand();
-      cmd = parseCommand(reply);
-    }
-    const outcome = await applyVoiceCommand(cmd, idx);
-    if (outcome === "unknown") setMsg("Command not recognized. Tap Yes or Fix below.");
-    setReadbackIdx(null);
-  });
-
   const runVoiceCommand = () => run(async () => {
-    setMsg("Listening for command (e.g. 'change duration to 3 days', 'approve')…");
+    setMsg("Listening… e.g. “paracetamol 650 mg”, “cetirizine for 3 days”, “follow up in 7 days”, “approve”.");
     let reply = await listenCommand();
     let cmd = parseCommand(reply);
     if (cmd.type === "unknown") {
@@ -415,8 +398,11 @@ export default function Doctor() {
       reply = await listenCommand();
       cmd = parseCommand(reply);
     }
-    const targetIdx = sheet.medications.findIndex((m) => !m.confirmed);
-    const outcome = await applyVoiceCommand(cmd, targetIdx >= 0 ? targetIdx : 0);
+    // Target the medicine named in the command; with one medicine, it's that one.
+    const named = sheet.medications.findIndex((m) => m.name && reply.toLowerCase().includes(m.name.toLowerCase()));
+    const targetIdx = named >= 0 ? named : sheet.medications.length === 1 ? 0 : null;
+    if (targetIdx == null && ["change_dosage", "change_duration"].includes(cmd.type)) return setMsg("Say the medicine name with the change, e.g. “cetirizine for 3 days”.");
+    const outcome = await applyVoiceCommand(cmd, targetIdx);
     if (outcome === "unknown") setMsg(`Unrecognized command${reply ? `: "${reply}"` : ""}.`);
   });
 
@@ -432,7 +418,6 @@ export default function Doctor() {
         </svg>
         <h2>Released to {P?.name}</h2>
         <p className="good">The patient can now hear these instructions in their language.</p>
-        <p className="m">No audio was stored. Only the approved text is kept, and this access is logged.</p>
         <Button variant="primary" onClick={reset}>Start another consultation</Button>
       </Card>
     </>
@@ -502,7 +487,6 @@ export default function Doctor() {
           </p>
           {consentPhase === "listening" && <Badge tone="voice">Listening for patient’s answer…</Badge>}
           {msg && <div className="note" aria-live="polite">{msg}</div>}
-          <p className="m">The question is spoken in the patient's language. Voice consent requires a clear yes; ambiguous replies re-ask once.</p>
             </>
           )}
         </Card>
@@ -571,88 +555,116 @@ export default function Doctor() {
       {sheet && (
         <Card className="step-enter">
           <div className="row" style={{ justifyContent: "space-between" }}>
-            <h2>Consultation sheet</h2>
+            <h2>Check and approve</h2>
             {endedAt && <Badge tone="neutral" aria-live="off">Review timer: {String(Math.floor(elapsed / 60)).padStart(2, "0")}:{String(elapsed % 60).padStart(2, "0")}</Badge>}
           </div>
-          {msg && <div className="note">{msg}</div>}
+          {issues.length
+            ? <Banner tone="warning" role="status">{issues.length === 1 ? "1 item needs" : `${issues.length} items need`} your attention. Everything else is ready.</Banner>
+            : <Banner tone="success" role="status">Nothing needs your attention. Glance over it and approve.</Banner>}
+          {msg && <div className="note" aria-live="polite">{msg}</div>}
           {(sheet.provenance_flags || []).length > 0 && (
-            <div className="note">Some ungrounded fields were cleared: {sheet.provenance_flags.map((f) => `${f.field} (${f.reason})`).join(", ")}</div>
+            <div className="note">Left blank because it wasn’t said: {sheet.provenance_flags.map((f) => f.field.replace(/_/g, " ")).join(", ")}</div>
           )}
-          <label htmlFor="s1">Patient symptoms (comma separated)</label><input id="s1" value={txt.symptoms} onChange={(e) => setTxt({ ...txt, symptoms: e.target.value })} />
-          <div className="row">{[...new Set(sheet.sources?.symptoms || [])].map((s) => <SourceBtn key={s} src={s} />)}</div>
-          <label htmlFor="s2">Doctor suggestions (one per line)</label><textarea id="s2" rows={3} value={txt.suggestions} onChange={(e) => setTxt({ ...txt, suggestions: e.target.value })} />
-          <div className="row">{[...new Set(sheet.sources?.suggestions || [])].map((s) => <SourceBtn key={s} src={s} />)}</div>
-          <label htmlFor="s3">Preliminary diagnosis (your words)</label><input id="s3" value={sheet.preliminary_diagnosis || ""} onChange={(e) => setSheet({ ...sheet, preliminary_diagnosis: e.target.value || null })} />
-          <SourceBtn src={sheet.sources?.preliminary_diagnosis} />
-          <label htmlFor="s4">Follow-up in (days)</label><input id="s4" type="number" min="1" style={{ width: 120 }} value={sheet.follow_up_days ?? ""} onChange={(e) => setSheet({ ...sheet, follow_up_days: e.target.value === "" ? null : +e.target.value })} />
-          <SourceBtn src={sheet.sources?.follow_up_days} />
-          <label htmlFor="s5">Tests and what to bring (one per line)</label><textarea id="s5" rows={2} value={txt.tests} onChange={(e) => setTxt({ ...txt, tests: e.target.value })} />
-          <div className="row">{[...new Set(sheet.sources?.tests || [])].map((s) => <SourceBtn key={s} src={s} />)}</div>
-          <h3 style={{ marginTop: 16 }}>Medicines and dosage</h3>
+
+          <h3 style={{ marginTop: 16 }}>Medicines</h3>
           {sheet.medications.length === 0 && <p className="m">No medicines were detected. Add them below.</p>}
           {sheet.medications.map((m, i) => {
-            const lowSim = m.drug_similarity && m.drug_similarity.similarity < 0.85;
+            const open = editing === i || !complete(m);
             return (
-            <div className="med" key={i}>
-              <div className="row">
-                <input aria-label="Medicine" placeholder="medicine" size={13} value={m.name} onChange={(e) => setMed(i, "name", e.target.value.toLowerCase())} style={lowSim ? { borderColor: "#b45309", background: "var(--wb)" } : undefined} />
-                {lowSim && m.drug_similarity.bestMatch && (
-                  <button type="button" onClick={() => setMed(i, "name", m.drug_similarity.bestMatch)}>Use {m.drug_similarity.bestMatch}</button>
-                )}
-                <input aria-label="Dose" placeholder="e.g. 500 mg" size={9} value={m.dose} onChange={(e) => setMed(i, "dose", e.target.value)} />
-                <select aria-label="How often" value={m.frequency_per_day ?? ""} onChange={(e) => setMed(i, "frequency_per_day", e.target.value ? +e.target.value : null)}><option value="">how often?</option>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{FREQ[n]}</option>)}</select>
-                <select aria-label="With food" value={m.food ?? ""} onChange={(e) => setMed(i, "food", e.target.value || null)}><option value="">any time</option><option value="after">after food</option><option value="before">before food</option></select>
-                <select aria-label="Time of day" value={m.timing ?? ""} onChange={(e) => setMed(i, "timing", e.target.value || null)}><option value="">daytime</option><option value="night">at night</option></select>
-                <label className="inl"><input aria-label="Days" type="number" min="1" style={{ width: 80 }} value={m.duration_days ?? ""} onChange={(e) => setMed(i, "duration_days", e.target.value === "" ? null : +e.target.value)} /> days</label>
-                <button onClick={() => { setSheet((s) => ({ ...s, medications: s.medications.filter((_, j) => j !== i) })); setAcked({}); }} aria-label="Remove medicine">Remove</button>
-              </div>
-              <div>{(m.flags || []).map((f) => {
-                const k = `${i}:${f.rule}`;
-                const isRed = f.rule === "unknown_drug" || f.rule === "allergy_conflict";
-                const isAcked = !!acked[k];
-                return (
-                  <div className={`flag-item flag-expand ${isAcked ? "flag-acked" : isRed ? "flag-red" : "flag-warn"}`} key={k}>
-                    <span>{isAcked ? `✓ ${f.reason}` : f.reason}</span>
-                    {["warn", "high"].includes(f.severity) && (
-                      <label className="inl">
-                        <input type="checkbox" checked={isAcked} onChange={(e) => setAcked((a) => ({ ...a, [k]: e.target.checked }))} />
-                        {isAcked ? "Acknowledged" : "Acknowledge"}
-                      </label>
-                    )}
+              <div className="med" key={i}>
+                {open ? (
+                  <>
+                    <div className="row">
+                      <input aria-label="Medicine" placeholder="medicine" size={13} value={m.name} onChange={(e) => setMed(i, "name", e.target.value.toLowerCase())} />
+                      <input aria-label="Dose" placeholder="e.g. 500 mg" size={9} value={m.dose} onChange={(e) => setMed(i, "dose", e.target.value)} />
+                      <select aria-label="How often" value={m.frequency_per_day ?? ""} onChange={(e) => setMed(i, "frequency_per_day", e.target.value ? +e.target.value : null)}><option value="">how often?</option>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{FREQ[n]}</option>)}</select>
+                      <select aria-label="With food" value={m.food ?? ""} onChange={(e) => setMed(i, "food", e.target.value || null)}><option value="">any time</option><option value="after">after food</option><option value="before">before food</option></select>
+                      <select aria-label="Time of day" value={m.timing ?? ""} onChange={(e) => setMed(i, "timing", e.target.value || null)}><option value="">daytime</option><option value="night">at night</option></select>
+                      <label className="inl"><input aria-label="Days" type="number" min="1" style={{ width: 80 }} value={m.duration_days ?? ""} onChange={(e) => setMed(i, "duration_days", e.target.value === "" ? null : +e.target.value)} /> days</label>
+                    </div>
+                    {!complete(m) && <p className="m">Fill in dose, how often and days.</p>}
+                    <SourceBtn src={m.source_sentences?.name || m.source_sentences?.dose} />
+                    <p className="row">
+                      <Button variant="secondary" disabled={!complete(m) || busy} onClick={doneEditing}>Done</Button>
+                      <Button variant="ghost" onClick={() => { setSheet((s) => ({ ...s, medications: s.medications.filter((_, j) => j !== i) })); setAcked({}); setEditing(null); }}>Remove</Button>
+                    </p>
+                  </>
+                ) : (
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <span><strong>{m.name}</strong> · {medLine(m)}</span>
+                    <Button variant="ghost" aria-label={`Edit ${m.name}`} disabled={editing !== null} onClick={() => setEditing(i)}>Edit</Button>
                   </div>
-                );
-              })}</div>
-              <div><SourceBtn src={m.source_sentences?.name || m.source_sentences?.dose} /></div>
-              <div className="row" style={{ marginTop: 8 }}>
-                <span className={m.confirmed ? "good" : "m"}>
-                  {m.confirmed ? `Confirmed (${m.confirm_method || "touch"})` : `Readback: ${buildReadbackPrompt(m)}`}
-                </span>
-                <select aria-label="Readback language" value={manualLang} onChange={(e) => setManualLang(e.target.value)} style={{ width: "auto" }}>
-                  {Object.entries(LANGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                </select>
-                <button type="button" disabled={!complete(m) || readbackIdx === i} onClick={() => runReadback(i)}>
-                  {readbackIdx === i ? "Listening…" : "🔊 Readback"}
-                </button>
-                <button type="button" className="p" disabled={!complete(m)} onClick={() => confirmMed(i, "touch")}>Yes</button>
-                <button type="button" onClick={() => setMed(i, "dose", m.dose)}>Fix</button>
+                )}
+                {visibleFlags(m).map((f) => {
+                  const k = `${i}:${f.rule}`;
+                  const isAcked = !!acked[k];
+                  const isRed = f.rule === "unknown_drug" || f.rule === "allergy_conflict";
+                  const best = f.rule === "low_drug_similarity" && m.drug_similarity?.bestMatch;
+                  return (
+                    <div className={`flag-item ${isAcked ? "flag-acked" : isRed ? "flag-red" : "flag-warn"}`} key={k}>
+                      <span>{isAcked ? `✓ ${f.reason}` : f.reason}</span>
+                      <span className="row">
+                        {best && !isAcked && <Button variant="secondary" onClick={() => run(async () => { await saveSheet({ ...sheet, medications: sheet.medications.map((x, j) => (j === i ? { ...x, name: best } : x)) }); setAcked({}); })}>Use {best}</Button>}
+                        <label className="inl">
+                          <input type="checkbox" checked={isAcked} onChange={(e) => setAcked((a) => ({ ...a, [k]: e.target.checked }))} />
+                          {isAcked ? "Acknowledged" : "Acknowledge"}
+                        </label>
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
             );
           })}
-          <p className="row"><button onClick={() => { setSheet((s) => ({ ...s, medications: [...s.medications, { ...BLANK }] })); }}>+ Add medicine</button><button onClick={recheck}>Re-check flags</button><button type="button" onClick={runVoiceCommand}>🎙 Voice command</button></p>
-          <p className="row"><button className="p" disabled={!allMedsConfirmed || !allFlagsAcked} onClick={approve}>Approve and release to patient</button><button onClick={() => { setSheet(null); }}>Back to transcript</button></p>
-          <p className="m">Approval needs every medicine confirmed. Medicine lines the patient hears are built from these confirmed fields, never written freely by AI.</p>
-          <h3 style={{ marginTop: 16 }}>Transcript reference</h3>
-          <div className="tr">
-            {tr.map((s, i) => {
-              const hit = highlightSrc && (normCmp(s.text).includes(normCmp(highlightSrc)) || normCmp(s.en_text).includes(normCmp(highlightSrc)));
-              return (
-                <div key={i} className={hit ? "low" : ""} style={{ padding: "4px 6px" }}>
-                  <b>{s.speaker}:</b> {s.text}
-                </div>
-              );
-            })}
+          <p className="row"><Button variant="ghost" disabled={editing !== null} onClick={() => { setEditing(sheet.medications.length); setSheet((s) => ({ ...s, medications: [...s.medications, { ...BLANK }] })); }}>+ Add medicine</Button></p>
+
+          <div className="row" style={{ justifyContent: "space-between", marginTop: 8 }}>
+            <h3>Diagnosis and advice</h3>
+            {editing !== "notes" && <Button variant="ghost" disabled={editing !== null} onClick={() => setEditing("notes")}>Edit</Button>}
           </div>
+          {editing === "notes" ? (
+            <>
+              <label htmlFor="s3">Preliminary diagnosis (your words)</label><input id="s3" value={sheet.preliminary_diagnosis || ""} onChange={(e) => setSheet({ ...sheet, preliminary_diagnosis: e.target.value || null })} />
+              <SourceBtn src={sheet.sources?.preliminary_diagnosis} />
+              <label htmlFor="s1">Patient symptoms (comma separated)</label><input id="s1" value={txt.symptoms} onChange={(e) => setTxt({ ...txt, symptoms: e.target.value })} />
+              <div className="row">{[...new Set(sheet.sources?.symptoms || [])].map((s) => <SourceBtn key={s} src={s} />)}</div>
+              <label htmlFor="s2">Advice (one per line)</label><textarea id="s2" rows={3} value={txt.suggestions} onChange={(e) => setTxt({ ...txt, suggestions: e.target.value })} />
+              <div className="row">{[...new Set(sheet.sources?.suggestions || [])].map((s) => <SourceBtn key={s} src={s} />)}</div>
+              <label htmlFor="s5">Tests and what to bring (one per line)</label><textarea id="s5" rows={2} value={txt.tests} onChange={(e) => setTxt({ ...txt, tests: e.target.value })} />
+              <div className="row">{[...new Set(sheet.sources?.tests || [])].map((s) => <SourceBtn key={s} src={s} />)}</div>
+              <label htmlFor="s4">Follow-up in (days)</label><input id="s4" type="number" min="1" style={{ width: 120 }} value={sheet.follow_up_days ?? ""} onChange={(e) => setSheet({ ...sheet, follow_up_days: e.target.value === "" ? null : +e.target.value })} />
+              <SourceBtn src={sheet.sources?.follow_up_days} />
+              <p className="row"><Button variant="secondary" disabled={busy} onClick={doneEditing}>Done</Button></p>
+            </>
+          ) : (
+            <dl className="summary">
+              <dt>Diagnosis</dt><dd>{sheet.preliminary_diagnosis || "—"}</dd>
+              <dt>Symptoms</dt><dd>{txt.symptoms || "—"}</dd>
+              <dt>Advice</dt><dd>{lines(txt.suggestions || "").join(" · ") || "—"}</dd>
+              <dt>Tests</dt><dd>{lines(txt.tests || "").join(" · ") || "—"}</dd>
+              <dt>Follow-up</dt><dd>{sheet.follow_up_days ? `in ${sheet.follow_up_days} days` : "—"}</dd>
+            </dl>
+          )}
+
+          <p className="row" style={{ marginTop: 16 }}>
+            <Button variant="primary" disabled={issues.length > 0 || busy} onClick={approve}>{busy ? "Checking…" : "Approve and send to patient"}</Button>
+            <Button onClick={runVoiceCommand}>🎙 Correct by voice</Button>
+            <Button variant="ghost" onClick={() => { setSheet(null); setEditing(null); }}>Back to transcript</Button>
+          </p>
+
+          <details style={{ marginTop: 12 }}>
+            <summary>Transcript</summary>
+            <div className="tr">
+              {tr.map((s, i) => {
+                const hit = highlightSrc && (normCmp(s.text).includes(normCmp(highlightSrc)) || normCmp(s.en_text).includes(normCmp(highlightSrc)));
+                return (
+                  <div key={i} className={hit ? "low" : ""} style={{ padding: "4px 6px" }}>
+                    <b>{s.speaker}:</b> {s.text}
+                  </div>
+                );
+              })}
+            </div>
+          </details>
         </Card>
       )}
     </>

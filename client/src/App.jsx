@@ -43,7 +43,6 @@ function Login({ onIn }) {
         <Logo />
         <LoginIllustration />
         <h1 className="login-tagline">Clear discharge care, spoken in your patient’s language.</h1>
-        <p className="login-sub">Doctors review and approve every word before anything reaches a patient or caregiver.</p>
       </section>
 
       <section>
@@ -78,7 +77,6 @@ function Login({ onIn }) {
         {demoAccounts.length > 0 && (
           <Card style={{ marginTop: 16 }}>
             <h2>Try the demo</h2>
-            <p className="login-sub">One click, no password. Demo data only.</p>
             <div className="row">
               {demoAccounts.map((a) => (
                 <Button key={a.email} type="button" variant="secondary" disabled={busy} onClick={() => demoLogin(a.email)}>
