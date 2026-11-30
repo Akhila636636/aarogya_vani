@@ -1,5 +1,5 @@
 {
-  "name": "aarogya-vani",
+  "name": "discharge-voice",
   "private": true,
   "scripts": {
     "install:all": "npm --prefix server install && npm --prefix client install",

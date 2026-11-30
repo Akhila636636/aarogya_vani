@@ -11,11 +11,12 @@ const mk = (email, role, name) => {
   const id = db.prepare("INSERT INTO users(email,pw_hash,role,name) VALUES (?,?,?,?) ON CONFLICT(email) DO UPDATE SET pw_hash = excluded.pw_hash RETURNING id").get(email, bcrypt.hashSync(password, 10), role, name).id;
   return { id, email, password, role };
 };
-const out = [mk("doctor@demo.local", "doctor", "Dr. Meera Rao"), mk("nurse@demo.local", "nurse", "Nurse Kavitha"), mk("admin@demo.local", "admin", "Hospital Admin")];
+const out = [mk("doctor@demo.local", "doctor", "Dr. Meera Rao"), mk("reception@demo.local", "reception", "Reception Desk"), mk("admin@demo.local", "admin", "Hospital Admin")];
 const doctor = out[0];
-[["Lakshmi Devi", "te", "MRN-1001"], ["Ramesh Kumar", "hi", "MRN-1002"], ["Ayesha Khan", "en", "MRN-1003"]].forEach(([name, language, mrn], i) => {
+// DEMO DATA, needs clinician review: patient allergies for demo accounts (Telugu, Hindi, Urdu).
+[["Lakshmi Devi", "te", "MRN-1001", ["penicillin"]], ["Ramesh Kumar", "hi", "MRN-1002", ["nsaid"]], ["Ayesha Khan", "ur", "MRN-1003", []]].forEach(([name, language, mrn, allergies], i) => {
   const u = mk(`patient${i + 1}@demo.local`, "patient", name); out.push(u);
-  db.prepare("INSERT INTO patients(user_id,doctor_id,mrn,name,language) VALUES (?,?,?,?,?) ON CONFLICT(mrn) DO UPDATE SET user_id = excluded.user_id, doctor_id = excluded.doctor_id").run(u.id, doctor.id, mrn, name, language);
+  db.prepare("INSERT INTO patients(user_id,doctor_id,mrn,name,language,allergies) VALUES (?,?,?,?,?,?) ON CONFLICT(mrn) DO UPDATE SET user_id = excluded.user_id, doctor_id = excluded.doctor_id, language = excluded.language, allergies = excluded.allergies").run(u.id, doctor.id, mrn, name, language, JSON.stringify(allergies));
 });
 const text = out.map((u) => `${u.role.padEnd(8)} ${u.email.padEnd(22)} ${u.password}`).join("\n");
 fs.writeFileSync("credentials.local.txt", text + "\n");

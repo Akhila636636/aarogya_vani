@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { runMigrations } from "./migrations.js";
 
 const file = process.env.DB_PATH || "./data/aarogya.db";
 if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -49,6 +50,8 @@ CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, actor_id INTEGER, role TEXT, action TEXT NOT NULL, entity TEXT, entity_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now')));
 `);
+
+runMigrations(db);
 
 export const audit = (u, action, entity = null, entityId = null) =>
   db.prepare("INSERT INTO audit(actor_id,role,action,entity,entity_id) VALUES (?,?,?,?,?)").run(u?.id ?? null, u?.role ?? null, action, entity, entityId);

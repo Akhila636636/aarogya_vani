@@ -1,0 +1,8 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Optional. Without a key the app runs in offline demo mode (browser speech + rule-based extraction).
+      GROQ_API_KEY: ${GROQ_API_KEY:-}

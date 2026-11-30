@@ -1,15 +1,31 @@
-export const LC = { en: "en-IN", te: "te-IN", hi: "hi-IN" };
-export const LANGS = { te: "తెలుగు", hi: "हिन्दी", en: "English" };
+export const LC = { en: "en-IN", te: "te-IN", hi: "hi-IN", ur: "ur-IN" };
+export const LANGS = { te: "తెలుగు", hi: "हिन्दी", ur: "اردو", en: "English" };
 
 export const hasVoice = (lang) => "speechSynthesis" in window && speechSynthesis.getVoices().some((v) => v.lang.toLowerCase().startsWith(lang));
 
+const speakListeners = new Set();
+const speakingStateListeners = new Set();
+export const subscribeSpeak = (fn) => {
+  speakListeners.add(fn);
+  return () => speakListeners.delete(fn);
+};
+export const subscribeSpeaking = (fn) => {
+  speakingStateListeners.add(fn);
+  return () => speakingStateListeners.delete(fn);
+};
+const notifySpeaking = (on) => speakingStateListeners.forEach((fn) => fn(on));
+
 export function speak(text, lang, rate = 0.9) {
+  if (text) speakListeners.forEach((fn) => fn({ text, lang: lang || "en" }));
   return new Promise((resolve) => {
     if (!("speechSynthesis" in window)) return resolve(false);
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = LC[lang] || "en-IN"; u.rate = rate;
-    u.onend = () => resolve(true); u.onerror = () => resolve(false);
+    u.onstart = () => notifySpeaking(true);
+    u.onend = () => { notifySpeaking(false); resolve(true); };
+    u.onerror = () => { notifySpeaking(false); resolve(false); };
+    notifySpeaking(true);
     speechSynthesis.speak(u);
   });
 }
@@ -25,7 +41,7 @@ export function browserSpeechRecognize(lang = "en", timeoutMs = 9000) {
     r.interimResults = false;
     r.maxAlternatives = 1;
     let done = false;
-    const finish = (text = "") => { if (!done) { done = true; resolve({ text: text.trim(), language: lang, confidence: text ? 0.6 : 0 }); } };
+    const finish = (text = "") => { if (!done) { done = true; resolve({ text: text.trim(), language: lang, confidence: null, confidence_unknown: true }); } };
     r.onresult = (e) => finish(Array.from(e.results).map((x) => x[0].transcript).join(" "));
     r.onerror = () => finish("");
     r.onend = () => finish("");
@@ -37,46 +53,69 @@ export function browserSpeechRecognize(lang = "en", timeoutMs = 9000) {
 
 export const hasBrowserSpeech = () => !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 
-// ── BrowserSTTLoop: continuous SpeechRecognition, one utterance at a time ───
-// Used as the no-key fallback. Calls onResult(text, language) for each detected utterance.
-export class BrowserSTTLoop {
-  constructor(lang = "en") { this.lang = lang; this.on = false; }
-  start(onResult, onActive) {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return false;
-    this.on = true;
-    const cycle = () => {
-      if (!this.on) return;
-      const r = new SR();
-      r.lang = LC[this.lang] || "en-IN";
-      r.interimResults = false;
-      r.maxAlternatives = 1;
-      this.current = r;
-      onActive?.(true);
-      r.onresult = (e) => {
-        const text = Array.from(e.results).map((x) => x[0].transcript).join(" ").trim();
-        if (text) onResult(text, this.lang);
+// ── Hold-to-talk helpers (one clip per press-and-release) ─────────────────────
+export async function startClipRecorder(onLevel, silence = 0.03) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { noiseSuppression: true, echoCancellation: true, autoGainControl: true } });
+  const ctx = new AudioContext();
+  const an = ctx.createAnalyser(); an.fftSize = 1024;
+  ctx.createMediaStreamSource(stream).connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  let peak = 0;
+  const meter = setInterval(() => {
+    an.getByteTimeDomainData(buf);
+    let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v - 128) / 128);
+    peak = Math.max(peak, m); onLevel?.(m);
+  }, 100);
+  const opts = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? { mimeType: "audio/webm;codecs=opus" } : undefined;
+  const rec = new MediaRecorder(stream, opts);
+  const parts = [];
+  rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+  rec.start();
+  return {
+    stop: () => new Promise((resolve) => {
+      clearInterval(meter);
+      onLevel?.(0);
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        ctx.close();
+        resolve({ blob: new Blob(parts, { type: rec.mimeType || "audio/webm" }), spoke: peak >= silence });
       };
-      r.onend = () => { onActive?.(false); if (this.on) setTimeout(cycle, 300); };
-      r.onerror = () => { onActive?.(false); if (this.on) setTimeout(cycle, 1000); };
-      try { r.start(); } catch {}
-    };
-    cycle();
-    return true;
-  }
-  stop() { this.on = false; try { this.current?.stop(); } catch {} }
+      if (rec.state !== "inactive") rec.stop();
+      else { stream.getTracks().forEach((t) => t.stop()); ctx.close(); resolve({ blob: null, spoke: false }); }
+    }),
+  };
 }
-// Analyses the transcript text and returns "doctor" or "patient".
-// Doctor cues: prescribing verbs, drug names, clinical phrases.
-// Patient cues: symptom self-report words (first-person complaints).
-const DOCTOR_CUES = /\b(prescrib|diagnos|advice|advise|medication|tablet|capsule|syrup|dose|mg\b|ml\b|twice|thrice|once a day|after food|before food|review in|follow.?up|refer|test|scan|x.?ray|blood|urine|report|injection|drip|iv\b|antibiotic|paracetamol|amoxicillin|metformin|cetirizine|ibuprofen|omeprazole|atorvastatin|prednisolone|salbutamol|possible diagnosis)\b/i;
-const PATIENT_CUES = /\b(i have|i am|i feel|i had|mujhe|mujhe|naaku|naku|నాకు|నాకు|since|pain|fever|cough|cold|headache|vomiting|loose|motion|breathless|tired|weak|swelling|itching|rash|burning|dizziness|diarrhea|constipat|nausea|loss of appetite|no sleep|sleepless)\b/i;
 
-export function detectSpeaker(text, lastSpeaker = "doctor") {
-  const docScore = (text.match(DOCTOR_CUES) || []).length;
-  const patScore = (text.match(PATIENT_CUES) || []).length;
-  if (docScore === 0 && patScore === 0) return lastSpeaker; // ambiguous → keep last
-  return docScore >= patScore ? "doctor" : "patient";
+export function startBrowserSpeechHold(lang = "en") {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  const r = new SR();
+  r.lang = LC[lang] || "en-IN";
+  r.interimResults = false;
+  r.continuous = true;
+  r.maxAlternatives = 1;
+  let captured = "";
+  let settled = false;
+  let resolveStop = null;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    resolveStop?.(captured.trim());
+  };
+  r.onresult = (e) => {
+    captured = Array.from(e.results).map((x) => x[0].transcript).join(" ").trim();
+  };
+  r.onerror = () => done();
+  r.onend = () => done();
+  r.start();
+  return {
+    stop: () => new Promise((resolve) => {
+      if (settled) return resolve(captured.trim());
+      resolveStop = resolve;
+      try { r.stop(); } catch { done(); }
+      setTimeout(done, 800);
+    }),
+  };
 }
 
 // ── Recorder ──────────────────────────────────────────────────────────────────
